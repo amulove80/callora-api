@@ -115,4 +115,3 @@ router.get('/status', (_req, res) => {
 });
 
 export default router;
-EOF
