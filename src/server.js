@@ -443,4 +443,3 @@ app.post('/payments/create-payment-intent', auth, async (req, res) => {
 app.listen(PORT, () => {
   console.log(`CALLORA API :${PORT} telnyx=${telnyxConfigured()}`);
 });
-EOF
