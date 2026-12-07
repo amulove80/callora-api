@@ -107,4 +107,3 @@ async function boot() {
 }
 
 boot();
-EOF
