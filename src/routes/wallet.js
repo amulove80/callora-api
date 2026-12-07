@@ -70,4 +70,3 @@ router.post('/demo-credit', requireAuth, async (req, res) => {
 });
 
 export default router;
-EOF
