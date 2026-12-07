@@ -21,4 +21,3 @@ export function formatMoney(minor, currency = 'USD') {
   const v = (minor / 100).toFixed(2);
   return currency === 'USD' ? `$${v}` : `${v} ${currency}`;
 }
-EOF
