@@ -194,4 +194,3 @@ export async function getBalance(userId) {
     currency: wallet.currency,
   };
 }
-EOF
