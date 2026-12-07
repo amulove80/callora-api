@@ -87,4 +87,3 @@ export async function listRates() {
     orderBy: { countryIso2: 'asc' },
   });
 }
-EOF
