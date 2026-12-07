@@ -1,0 +1,716 @@
+// DehayGo Database Schema
+// All monetary values stored as integer minor units (cents).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// Identity
+// ─────────────────────────────────────────────
+
+model User {
+  id                String     @id @default(uuid()) @db.Uuid
+  email             String?    @unique
+  phoneE164         String?    @unique
+  passwordHash      String?
+  status            UserStatus @default(PENDING)
+  emailVerifiedAt   DateTime?
+  phoneVerifiedAt   DateTime?
+  referralCode      String     @unique
+  referredById      String?    @db.Uuid
+  referredBy        User?      @relation("Referrals", fields: [referredById], references: [id])
+  referrals         User[]     @relation("Referrals")
+  locale            String     @default("en")
+  timezone          String?
+  lastLoginAt       DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  deletedAt         DateTime?
+
+  profile           UserProfile?
+  devices           UserDevice[]
+  sessions          Session[]
+  contacts          Contact[]
+  favorites         Favorite[]
+  blockedContacts   BlockedContact[]
+  callSessions      CallSession[]    @relation("Caller")
+  wallet            Wallet?
+  paymentMethods    PaymentMethod[]
+  paymentTransactions PaymentTransaction[]
+  referralRewards   ReferralReward[] @relation("Referrer")
+  receivedRewards   ReferralReward[] @relation("Referred")
+  promoRedemptions  PromoRedemption[]
+  supportTickets    SupportTicket[]
+  notifications     Notification[]
+  fraudEvents       FraudEvent[]
+  auditLogs         AuditLog[]       @relation("Actor")
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("users")
+}
+
+enum UserStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+model UserProfile {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName String?
+  firstName   String?
+  lastName    String?
+  avatarUrl   String?
+  countryIso2 String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("user_profiles")
+}
+
+model UserDevice {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @db.Uuid
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviceId     String
+  platform     String   // ios | android | web
+  pushToken    String?
+  appVersion   String?
+  lastSeenAt   DateTime @default(now())
+  createdAt    DateTime @default(now())
+
+  @@unique([userId, deviceId])
+  @@index([pushToken])
+  @@map("user_devices")
+}
+
+model Session {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @db.Uuid
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokenHash String
+  userAgent        String?
+  ipAddress        String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model PhoneVerification {
+  id        String   @id @default(uuid()) @db.Uuid
+  phoneE164 String
+  codeHash  String
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  verifiedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([phoneE164])
+  @@map("phone_verifications")
+}
+
+model EmailVerification {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String
+  tokenHash String
+  expiresAt DateTime
+  verifiedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([email])
+  @@map("email_verifications")
+}
+
+// ─────────────────────────────────────────────
+// Contacts
+// ─────────────────────────────────────────────
+
+model Contact {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @db.Uuid
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName  String
+  phoneE164    String
+  countryIso2  String?
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([userId, phoneE164])
+  @@index([userId])
+  @@map("contacts")
+}
+
+model Favorite {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phoneE164 String
+  label     String?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, phoneE164])
+  @@map("favorites")
+}
+
+model BlockedContact {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phoneE164 String
+  reason    String?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, phoneE164])
+  @@map("blocked_contacts")
+}
+
+// ─────────────────────────────────────────────
+// Calling
+// ─────────────────────────────────────────────
+
+model CallSession {
+  id                 String      @id @default(uuid()) @db.Uuid
+  callerId           String      @db.Uuid
+  caller             User        @relation("Caller", fields: [callerId], references: [id])
+  direction          CallDirection
+  type               CallType
+  status             CallStatus  @default(INITIATED)
+  destinationE164    String?     // primary / first destination for 1:1
+  destinationCountry String?
+  /// JSON array of E.164 numbers for GROUP calls
+  destinations       Json?
+  conferenceId       String?
+  conferenceName     String?
+  isGroup            Boolean     @default(false)
+  startedAt          DateTime?
+  answeredAt         DateTime?
+  endedAt            DateTime?
+  durationSeconds    Int?
+  billableSeconds    Int?
+  costMinor          Int         @default(0)
+  currency           String      @default("USD")
+  qualityScore       Int?        // 1-5
+  failureReason      String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  providerCalls      ProviderCall[]
+  callEvents         CallEvent[]
+  callUsage          CallUsage?
+  participants       CallParticipant[]
+
+  @@index([callerId, createdAt])
+  @@index([status])
+  @@index([destinationCountry])
+  @@index([conferenceId])
+  @@map("call_sessions")
+}
+
+enum CallDirection {
+  OUTBOUND
+  INBOUND
+}
+
+enum CallType {
+  APP_TO_PHONE
+  APP_TO_APP
+  CALLBACK
+  GROUP
+}
+
+model CallParticipant {
+  id              String      @id @default(uuid()) @db.Uuid
+  callSessionId   String      @db.Uuid
+  callSession     CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+  phoneE164       String
+  displayName     String?
+  role            String      @default("callee") // caller | callee
+  status          String      @default("pending") // pending | ringing | joined | left | failed
+  providerCallId  String?
+  joinedAt        DateTime?
+  leftAt          DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([callSessionId])
+  @@map("call_participants")
+}
+
+enum CallStatus {
+  INITIATED
+  RINGING
+  ANSWERED
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  BUSY
+  NO_ANSWER
+  CANCELED
+  TIMEOUT
+}
+
+model ProviderCall {
+  id              String      @id @default(uuid()) @db.Uuid
+  callSessionId   String      @db.Uuid
+  callSession     CallSession @relation(fields: [callSessionId], references: [id])
+  providerId      String
+  providerCallId  String      // external ID from Telnyx/Twilio
+  status          String
+  rawStatus       String?
+  startedAt       DateTime?
+  answeredAt      DateTime?
+  endedAt         DateTime?
+  durationSeconds Int?
+  costMinor       Int?        // provider cost if available
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@unique([providerId, providerCallId])
+  @@index([callSessionId])
+  @@map("provider_calls")
+}
+
+model CallEvent {
+  id            String      @id @default(uuid()) @db.Uuid
+  callSessionId String      @db.Uuid
+  callSession   CallSession @relation(fields: [callSessionId], references: [id])
+  eventType     String
+  payload       Json?
+  createdAt     DateTime    @default(now())
+
+  @@index([callSessionId])
+  @@map("call_events")
+}
+
+model CallUsage {
+  id              String      @id @default(uuid()) @db.Uuid
+  callSessionId   String      @unique @db.Uuid
+  callSession     CallSession @relation(fields: [callSessionId], references: [id])
+  billableSeconds Int
+  ratePerMinute   Int         // minor units
+  connectionFee   Int         @default(0)
+  totalCostMinor  Int
+  currency        String
+  billedAt        DateTime    @default(now())
+  ledgerTxId      String?     @db.Uuid
+
+  @@map("call_usage")
+}
+
+// ─────────────────────────────────────────────
+// Rates & Providers
+// ─────────────────────────────────────────────
+
+model TelecomProvider {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique // telnyx | twilio | mock
+  name        String
+  isActive    Boolean  @default(true)
+  priority    Int      @default(100)
+  config      Json?    // non-secret config only
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  routes      ProviderRoute[]
+  rates       CallRate[]
+
+  @@map("telecom_providers")
+}
+
+model ProviderRoute {
+  id              String          @id @default(uuid()) @db.Uuid
+  providerId      String          @db.Uuid
+  provider        TelecomProvider @relation(fields: [providerId], references: [id])
+  countryIso2     String
+  prefix          String?
+  isActive        Boolean         @default(true)
+  qualityScore    Int?
+  createdAt       DateTime        @default(now())
+
+  @@index([countryIso2])
+  @@map("provider_routes")
+}
+
+model CallRate {
+  id                      String          @id @default(uuid()) @db.Uuid
+  providerId              String?         @db.Uuid
+  provider                TelecomProvider? @relation(fields: [providerId], references: [id])
+  countryIso2             String
+  prefix                  String          @default("")
+  networkName             String?
+  providerCostPerMinute   Int             // minor units
+  customerPricePerMinute  Int             // minor units
+  connectionFee           Int             @default(0)
+  billingIncrementSeconds Int             @default(6)
+  minimumCharge           Int             @default(0)
+  currency                String          @default("USD")
+  isPromotional           Boolean         @default(false)
+  effectiveFrom           DateTime        @default(now())
+  effectiveTo             DateTime?
+  isActive                Boolean         @default(true)
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
+
+  @@index([countryIso2, prefix])
+  @@index([isActive, effectiveFrom])
+  @@map("call_rates")
+}
+
+// ─────────────────────────────────────────────
+// Wallet & Ledger (immutable)
+// ─────────────────────────────────────────────
+
+model Wallet {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @unique @db.Uuid
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currency        String   @default("USD")
+  // Cached balance for fast reads; source of truth is ledger
+  balanceMinor    Int      @default(0)
+  promoBalanceMinor Int    @default(0)
+  version         Int      @default(0) // optimistic locking
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("wallets")
+}
+
+model LedgerAccount {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique // user_wallet:{uuid} | platform_revenue | provider_cost | promo_liability
+  name        String
+  type        String   // asset | liability | equity | revenue | expense
+  currency    String   @default("USD")
+  createdAt   DateTime @default(now())
+
+  entries     LedgerEntry[]
+
+  @@map("ledger_accounts")
+}
+
+model LedgerTransaction {
+  id            String   @id @default(uuid()) @db.Uuid
+  type          LedgerEntryType
+  referenceType String?  // call_session | payment | referral | promo | adjustment
+  referenceId   String?
+  description   String?
+  idempotencyKey String? @unique
+  createdAt     DateTime @default(now())
+  createdBy     String?  // user or admin id
+
+  entries       LedgerEntry[]
+
+  @@index([referenceType, referenceId])
+  @@index([createdAt])
+  @@map("ledger_transactions")
+}
+
+enum LedgerEntryType {
+  RECHARGE
+  CALL_DEBIT
+  PROMOTIONAL_CREDIT
+  REFERRAL_REWARD
+  REFUND
+  ADJUSTMENT
+  PROVIDER_COST
+  PLATFORM_REVENUE
+  AUTHORIZATION_HOLD
+  AUTHORIZATION_RELEASE
+}
+
+model LedgerEntry {
+  id              String            @id @default(uuid()) @db.Uuid
+  transactionId   String            @db.Uuid
+  transaction     LedgerTransaction @relation(fields: [transactionId], references: [id])
+  accountId       String            @db.Uuid
+  account         LedgerAccount     @relation(fields: [accountId], references: [id])
+  direction       String            // debit | credit
+  amountMinor     Int
+  currency        String
+  createdAt       DateTime          @default(now())
+
+  @@index([accountId])
+  @@index([transactionId])
+  @@map("ledger_entries")
+}
+
+// ─────────────────────────────────────────────
+// Payments
+// ─────────────────────────────────────────────
+
+model PaymentMethod {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @db.Uuid
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider        String   // stripe
+  providerMethodId String
+  brand           String?
+  last4           String?
+  expMonth        Int?
+  expYear         Int?
+  isDefault       Boolean  @default(false)
+  createdAt       DateTime @default(now())
+
+  @@index([userId])
+  @@map("payment_methods")
+}
+
+model PaymentTransaction {
+  id                String        @id @default(uuid()) @db.Uuid
+  userId            String        @db.Uuid
+  user              User          @relation(fields: [userId], references: [id])
+  provider          String
+  providerPaymentId String?
+  amountMinor       Int
+  currency          String
+  status            PaymentStatus @default(PENDING)
+  description       String?
+  receiptUrl        String?
+  failureReason     String?
+  metadata          Json?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  refunds           Refund[]
+
+  @@unique([provider, providerPaymentId])
+  @@index([userId, createdAt])
+  @@map("payment_transactions")
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+model Refund {
+  id                    String             @id @default(uuid()) @db.Uuid
+  paymentTransactionId  String             @db.Uuid
+  paymentTransaction    PaymentTransaction @relation(fields: [paymentTransactionId], references: [id])
+  amountMinor           Int
+  reason                String?
+  providerRefundId      String?
+  status                String
+  createdAt             DateTime           @default(now())
+
+  @@map("refunds")
+}
+
+// ─────────────────────────────────────────────
+// Referrals & Growth
+// ─────────────────────────────────────────────
+
+model ReferralReward {
+  id            String   @id @default(uuid()) @db.Uuid
+  referrerId    String   @db.Uuid
+  referrer      User     @relation("Referrer", fields: [referrerId], references: [id])
+  referredId    String   @db.Uuid
+  referred      User     @relation("Referred", fields: [referredId], references: [id])
+  amountMinor   Int
+  currency      String   @default("USD")
+  status        String   // pending | issued | clawed_back
+  reason        String?
+  issuedAt      DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([referrerId])
+  @@map("referral_rewards")
+}
+
+model PromoCode {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique
+  description     String?
+  creditMinor     Int
+  currency        String   @default("USD")
+  maxRedemptions  Int?
+  redemptionCount Int      @default(0)
+  minRechargeMinor Int?
+  validFrom       DateTime @default(now())
+  validTo         DateTime?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  redemptions     PromoRedemption[]
+
+  @@map("promo_codes")
+}
+
+model PromoRedemption {
+  id          String    @id @default(uuid()) @db.Uuid
+  promoCodeId String    @db.Uuid
+  promoCode   PromoCode @relation(fields: [promoCodeId], references: [id])
+  userId      String    @db.Uuid
+  user        User      @relation(fields: [userId], references: [id])
+  createdAt   DateTime  @default(now())
+
+  @@unique([promoCodeId, userId])
+  @@map("promo_redemptions")
+}
+
+// ─────────────────────────────────────────────
+// Support & Notifications
+// ─────────────────────────────────────────────
+
+model SupportTicket {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id])
+  subject     String
+  status      String   @default("open") // open | pending | resolved | closed
+  priority    String   @default("normal")
+  category    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  messages    SupportMessage[]
+
+  @@index([userId])
+  @@index([status])
+  @@map("support_tickets")
+}
+
+model SupportMessage {
+  id        String        @id @default(uuid()) @db.Uuid
+  ticketId  String        @db.Uuid
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id])
+  senderType String       // user | agent | system
+  senderId  String?
+  body      String
+  createdAt DateTime      @default(now())
+
+  @@index([ticketId])
+  @@map("support_messages")
+}
+
+model Notification {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  body      String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+// ─────────────────────────────────────────────
+// Fraud, Risk, Admin
+// ─────────────────────────────────────────────
+
+model FraudEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @db.Uuid
+  user      User?    @relation(fields: [userId], references: [id])
+  type      String
+  severity  String
+  details   Json?
+  resolved  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("fraud_events")
+}
+
+model RiskLimit {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  value       Json
+  description String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("risk_limits")
+}
+
+model AdminUser {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  passwordHash String
+  name         String?
+  role         AdminRole
+  isActive     Boolean  @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  auditLogs    AuditLog[]
+
+  @@map("admin_users")
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  FINANCE_ADMIN
+  SUPPORT_AGENT
+  MARKETING_MANAGER
+  TELECOM_OPERATOR
+}
+
+model AuditLog {
+  id          String     @id @default(uuid()) @db.Uuid
+  actorUserId String?    @db.Uuid
+  actorUser   User?      @relation("Actor", fields: [actorUserId], references: [id])
+  actorAdminId String?   @db.Uuid
+  actorAdmin  AdminUser? @relation(fields: [actorAdminId], references: [id])
+  action      String
+  resourceType String?
+  resourceId  String?
+  metadata    Json?
+  ipAddress   String?
+  createdAt   DateTime   @default(now())
+
+  @@index([createdAt])
+  @@index([actorAdminId])
+  @@map("audit_logs")
+}
+
+model WebhookEvent {
+  id            String   @id @default(uuid()) @db.Uuid
+  provider      String
+  eventId       String?
+  eventType     String
+  payload       Json
+  signatureValid Boolean?
+  processedAt   DateTime?
+  error         String?
+  createdAt     DateTime @default(now())
+
+  @@unique([provider, eventId])
+  @@index([createdAt])
+  @@map("webhook_events")
+}
+
+model SystemSetting {
+  id        String   @id @default(uuid()) @db.Uuid
+  key       String   @unique
+  value     Json
+  updatedAt DateTime @updatedAt
+
+  @@map("system_settings")
+}
+EOF
