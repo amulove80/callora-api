@@ -105,4 +105,3 @@ router.post('/telnyx', async (req, res) => {
 });
 
 export default router;
-EOF
