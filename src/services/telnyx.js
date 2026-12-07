@@ -132,4 +132,3 @@ export function mapTelnyxState(state) {
       return 'FAILED';
   }
 }
-EOF
