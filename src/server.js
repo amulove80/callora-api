@@ -7,6 +7,7 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { randomUUID } from 'crypto';
 import { query } from './db.js';
+import { createOtp, verifyOtpCode, rateLimitIp } from './security.js';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -159,6 +160,99 @@ app.get('/rates', async (_req, res) => {
   }
 });
 
+
+app.post('/auth/otp/request', async (req, res) => {
+  try {
+    const ip = req.headers['x-forwarded-for']?.toString().split(',')[0] || req.ip;
+    if (!rateLimitIp(ip, 10, 60_000)) {
+      return res.status(429).json({ error: 'Too many requests' });
+    }
+    const phoneE164 = String(req.body?.phoneE164 || '');
+    if (!/^\+[1-9]\d{6,14}$/.test(phoneE164)) {
+      return res.status(400).json({ error: 'Invalid phone' });
+    }
+    const code = createOtp(phoneE164);
+    // SMS: integrate Telnyx Messaging when sender number configured
+    if (process.env.TELNYX_SMS_FROM && process.env.TELNYX_API_KEY) {
+      try {
+        await fetch('https://api.telnyx.com/v2/messages', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + process.env.TELNYX_API_KEY,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: process.env.TELNYX_SMS_FROM,
+            to: phoneE164,
+            text: 'CALLORA code: ' + code + ' (expires in 10 minutes)',
+          }),
+        });
+      } catch (e) {
+        console.error('SMS send failed', e.message);
+      }
+    } else {
+      console.log('[CALLORA OTP]', phoneE164, code);
+    }
+    const payload = { ok: true };
+    if (process.env.NODE_ENV !== 'production' || process.env.OTP_DEV_RETURN === 'true') {
+      payload.devCode = code;
+    }
+    res.json(payload);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/auth/otp/verify', async (req, res) => {
+  try {
+    const ip = req.headers['x-forwarded-for']?.toString().split(',')[0] || req.ip;
+    if (!rateLimitIp(ip, 20, 60_000)) {
+      return res.status(429).json({ error: 'Too many requests' });
+    }
+    const phoneE164 = String(req.body?.phoneE164 || '');
+    const code = String(req.body?.code || '');
+    if (!/^\+[1-9]\d{6,14}$/.test(phoneE164) || !code) {
+      return res.status(400).json({ error: 'Invalid request' });
+    }
+    if (!verifyOtpCode(phoneE164, code)) {
+      return res.status(401).json({ error: 'Invalid or expired code' });
+    }
+    // reuse login body logic by internal redirect - call same DB path
+    let { rows } = await query(
+      `SELECT id, phone_e164, referral_code FROM users WHERE phone_e164 = $1`,
+      [phoneE164]
+    );
+    let user = rows[0];
+    if (!user) {
+      const id = randomUUID();
+      const refCode = Math.random().toString(36).slice(2, 10).toUpperCase();
+      await query(
+        `INSERT INTO users (id, phone_e164, status, phone_verified_at, referral_code)
+         VALUES ($1, $2, 'ACTIVE', now(), $3)`,
+        [id, phoneE164, refCode]
+      );
+      await query(`INSERT INTO user_profiles (user_id, display_name) VALUES ($1, $2)`, [id, null]);
+      await query(
+        `INSERT INTO wallets (user_id, currency, balance_minor) VALUES ($1, 'USD', 100)`,
+        [id]
+      );
+      user = { id, phone_e164: phoneE164, referral_code: refCode };
+    }
+    const token = signToken(user.id, user.phone_e164);
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        phoneE164: user.phone_e164,
+        referralCode: user.referral_code,
+      },
+    });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.post('/auth/phone', async (req, res) => {
   try {
     const body = z
@@ -263,6 +357,14 @@ app.post('/calls', auth, async (req, res) => {
     const balance = await getBalance(req.userId);
     if (balance.balanceMinor < 50) {
       return res.status(402).json({ error: 'Insufficient balance', balance });
+    }
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const { rows: recentCalls } = await query(
+      `SELECT count(*)::int AS c FROM call_sessions WHERE caller_id = $1 AND created_at > $2`,
+      [req.userId, hourAgo]
+    );
+    if ((recentCalls[0]?.c || 0) >= Number(process.env.MAX_CALLS_PER_HOUR || 30)) {
+      return res.status(429).json({ error: 'Call rate limit — try later' });
     }
 
     const rate = await quoteRate(to);
